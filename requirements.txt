@@ -1,0 +1,242 @@
+import {
+  ChatInputCommandInteraction, Client, SlashCommandBuilder,
+  EmbedBuilder, PermissionFlagsBits, TextChannel,
+} from 'discord.js';
+import { BotCommand } from '../../types';
+import { COLORS, SERVER_NAME, BOT_VERSION } from '../../config';
+import { getGuildConfig, setGuildConfig } from '../../utils/storage';
+import { DARK, FLOWERS, DIVIDERS, UI, HEARTS } from '../../utils/emojis';
+
+const command: BotCommand = {
+  data: new SlashCommandBuilder()
+    .setName('nsfwfilter')
+    .setDescription('🚫 Upravljanje NSFW filterom — automatska zaštita od nedozvoljenog sadržaja')
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+    .addSubcommand(s => s
+      .setName('on')
+      .setDescription('Uključi NSFW filter')
+      .addStringOption(o => o
+        .setName('akcija')
+        .setDescription('Šta uraditi s korisnikom koji pošalje NSFW sadržaj')
+        .setRequired(false)
+        .addChoices(
+          { name: '🗑️ Samo obriši poruku', value: 'delete' },
+          { name: '⏱️ Timeout (default)', value: 'timeout' },
+          { name: '🔨 Ban', value: 'ban' },
+        )
+      )
+      .addIntegerOption(o => o
+        .setName('timeout_minuta')
+        .setDescription('Trajanje timeout-a u minutama (default: 10)')
+        .setMinValue(1)
+        .setMaxValue(10080)
+        .setRequired(false)
+      )
+    )
+    .addSubcommand(s => s
+      .setName('off')
+      .setDescription('Isključi NSFW filter')
+    )
+    .addSubcommand(s => s
+      .setName('status')
+      .setDescription('Pogledaj trenutne postavke filtera')
+    )
+    .addSubcommand(s => s
+      .setName('logkanal')
+      .setDescription('Postavi kanal za NSFW logove')
+      .addChannelOption(o => o
+        .setName('kanal')
+        .setDescription('Kanal u koji idu obavještenja')
+        .setRequired(true)
+      )
+    )
+    .addSubcommand(s => s
+      .setName('izuzmi')
+      .setDescription('Izuzmi kanal od filtera (npr. memes kanal sa strožim pravilima)')
+      .addChannelOption(o => o
+        .setName('kanal')
+        .setDescription('Kanal koji izuzeti')
+        .setRequired(true)
+      )
+    )
+    .addSubcommand(s => s
+      .setName('dodajrijec')
+      .setDescription('Dodaj custom ključnu riječ u listu zabranjenih')
+      .addStringOption(o => o
+        .setName('rijec')
+        .setDescription('Ključna riječ (bez razmaka, malo slovo)')
+        .setRequired(true)
+      )
+    )
+    .addSubcommand(s => s
+      .setName('uklonirijec')
+      .setDescription('Ukloni custom ključnu riječ iz liste')
+      .addStringOption(o => o
+        .setName('rijec')
+        .setDescription('Ključna riječ za uklanjanje')
+        .setRequired(true)
+      )
+    ),
+
+  async execute(interaction: ChatInputCommandInteraction, client: Client): Promise<void> {
+    if (!interaction.guild) {
+      await interaction.reply({ content: 'Komanda dostupna samo na serverima.', ephemeral: true });
+      return;
+    }
+
+    const sub    = interaction.options.getSubcommand();
+    const guildId = interaction.guild.id;
+    const config  = getGuildConfig(guildId);
+    const current = config.nsfwFilter ?? {
+      enabled: false, action: 'timeout', timeoutDuration: 600,
+      exemptChannels: [], customKeywords: [],
+    };
+
+    // ─── ON ───────────────────────────────────────────────
+    if (sub === 'on') {
+      const action   = (interaction.options.getString('akcija') ?? 'timeout') as 'delete'|'timeout'|'ban';
+      const minutes  = interaction.options.getInteger('timeout_minuta') ?? 10;
+      const duration = minutes * 60;
+
+      setGuildConfig(guildId, {
+        nsfwFilter: { ...current, enabled: true, action, timeoutDuration: duration },
+      });
+
+      const actionLabel =
+        action === 'ban'     ? `🔨 **Ban** — trajno uklanjanje` :
+        action === 'timeout' ? `⏱️ **Timeout** — ${minutes} minuta` :
+                               `🗑️ **Brisanje** — samo poruka`;
+
+      const embed = new EmbedBuilder()
+        .setColor(COLORS.SUCCESS)
+        .setTitle('🚫 NSFW Filter — UKLJUČEN')
+        .setThumbnail('https://img.icons8.com/fluency/96/no-image.png')
+        .setDescription(
+          `${DIVIDERS.STARS}\n\n` +
+          `${UI.SUCCESS} NSFW filter je **aktiviran** na ovom serveru!\n\n` +
+          `${DARK.CRESCENT} Bot automatski skenira sve poruke, GIF-ove i slike.\n` +
+          `${FLOWERS.SAKURA} Zabranjeni sadržaj se odmah briše.\n\n` +
+          `${DIVIDERS.ELEGANT}`
+        )
+        .addFields(
+          { name: '⚡ Akcija',         value: actionLabel,  inline: false },
+          { name: '📋 Skenira se',     value: '• Tekst poruka\n• GIF naslovi (Tenor/Giphy)\n• Slike i videi\n• Stickeri', inline: true },
+          { name: '🛡️ Izuzeti su',     value: '• Bot poruke\n• DM kanali\n• NSFW kanali\n• Administratori', inline: true },
+        )
+        .setFooter({ text: `${SERVER_NAME} Auto-Mod • /nsfwfilter logkanal da postaviš log kanal` })
+        .setTimestamp();
+
+      await interaction.reply({ embeds: [embed] });
+      return;
+    }
+
+    // ─── OFF ──────────────────────────────────────────────
+    if (sub === 'off') {
+      setGuildConfig(guildId, { nsfwFilter: { ...current, enabled: false } });
+
+      const embed = new EmbedBuilder()
+        .setColor(COLORS.ERROR)
+        .setTitle('🚫 NSFW Filter — ISKLJUČEN')
+        .setThumbnail('https://img.icons8.com/fluency/96/no-image.png')
+        .setDescription(
+          `${UI.ERROR} NSFW filter je **deaktiviran**.\n\n` +
+          `⚠️ Server više nije automatski zaštićen od NSFW sadržaja.\n` +
+          `Koristi \`/nsfwfilter on\` da ga ponovo uključiš.`
+        )
+        .setFooter({ text: `${SERVER_NAME} Auto-Mod` })
+        .setTimestamp();
+
+      await interaction.reply({ embeds: [embed] });
+      return;
+    }
+
+    // ─── STATUS ───────────────────────────────────────────
+    if (sub === 'status') {
+      const actionLabel =
+        current.action === 'ban'     ? '🔨 Ban' :
+        current.action === 'timeout' ? `⏱️ Timeout (${Math.floor(current.timeoutDuration/60)} min)` :
+                                       '🗑️ Samo brisanje';
+
+      const embed = new EmbedBuilder()
+        .setColor(current.enabled ? COLORS.SUCCESS : COLORS.ERROR)
+        .setTitle('🚫 NSFW Filter — Status')
+        .setThumbnail('https://img.icons8.com/fluency/96/no-image.png')
+        .setDescription(`${DIVIDERS.STARS}\n\n${current.enabled ? `${UI.SUCCESS} **AKTIVAN**` : `${UI.ERROR} **NEAKTIVAN**`}\n\n${DIVIDERS.ELEGANT}`)
+        .addFields(
+          { name: '⚡ Akcija',            value: actionLabel,                            inline: true },
+          { name: '📝 Log kanal',          value: current.logChannel ? `<#${current.logChannel}>` : '*nije postavljen*', inline: true },
+          { name: '🔕 Izuzeti kanali',     value: current.exemptChannels.length ? current.exemptChannels.map(c => `<#${c}>`).join(', ') : '*nema*', inline: false },
+          { name: '➕ Custom ključne rij.',value: current.customKeywords.length ? current.customKeywords.map(k => `\`${k}\``).join(', ') : '*nema*', inline: false },
+          { name: '📚 Baza ključnih rij.', value: '**200+** NSFW izraza (EN + BS/SR/HR)', inline: false },
+        )
+        .setFooter({ text: `${SERVER_NAME} Auto-Mod` })
+        .setTimestamp();
+
+      await interaction.reply({ embeds: [embed], ephemeral: true });
+      return;
+    }
+
+    // ─── LOGKANAL ─────────────────────────────────────────
+    if (sub === 'logkanal') {
+      const channel = interaction.options.getChannel('kanal') as TextChannel;
+      setGuildConfig(guildId, { nsfwFilter: { ...current, logChannel: channel.id } });
+
+      const embed = new EmbedBuilder()
+        .setColor(COLORS.SUCCESS)
+        .setTitle('📋 NSFW Log kanal postavljen')
+        .setDescription(`${UI.SUCCESS} NSFW obavještenja će ići u <#${channel.id}>.`)
+        .setTimestamp();
+      await interaction.reply({ embeds: [embed] });
+      return;
+    }
+
+    // ─── IZUZMI ───────────────────────────────────────────
+    if (sub === 'izuzmi') {
+      const channel   = interaction.options.getChannel('kanal') as TextChannel;
+      const exempts   = [...(current.exemptChannels ?? [])];
+      if (!exempts.includes(channel.id)) exempts.push(channel.id);
+      setGuildConfig(guildId, { nsfwFilter: { ...current, exemptChannels: exempts } });
+
+      const embed = new EmbedBuilder()
+        .setColor(COLORS.INFO)
+        .setTitle('🔕 Kanal izuzet')
+        .setDescription(`${UI.INFO} <#${channel.id}> je izuzet od NSFW filtera.`)
+        .setTimestamp();
+      await interaction.reply({ embeds: [embed] });
+      return;
+    }
+
+    // ─── DODAJRIJEC ───────────────────────────────────────
+    if (sub === 'dodajrijec') {
+      const word    = interaction.options.getString('rijec', true).toLowerCase().trim();
+      const customs = [...(current.customKeywords ?? [])];
+      if (!customs.includes(word)) customs.push(word);
+      setGuildConfig(guildId, { nsfwFilter: { ...current, customKeywords: customs } });
+
+      const embed = new EmbedBuilder()
+        .setColor(COLORS.SUCCESS)
+        .setTitle('➕ Ključna riječ dodana')
+        .setDescription(`${UI.SUCCESS} Riječ \`${word}\` je dodana u NSFW listu.`)
+        .setTimestamp();
+      await interaction.reply({ embeds: [embed], ephemeral: true });
+      return;
+    }
+
+    // ─── UKLONIRIJEC ──────────────────────────────────────
+    if (sub === 'uklonirijec') {
+      const word    = interaction.options.getString('rijec', true).toLowerCase().trim();
+      const customs = (current.customKeywords ?? []).filter(k => k !== word);
+      setGuildConfig(guildId, { nsfwFilter: { ...current, customKeywords: customs } });
+
+      const embed = new EmbedBuilder()
+        .setColor(COLORS.SUCCESS)
+        .setTitle('➖ Ključna riječ uklonjena')
+        .setDescription(`${UI.SUCCESS} Riječ \`${word}\` je uklonjena iz NSFW liste.`)
+        .setTimestamp();
+      await interaction.reply({ embeds: [embed], ephemeral: true });
+      return;
+    }
+  },
+};
+
+export default command;

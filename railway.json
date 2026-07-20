@@ -1,0 +1,126 @@
+import {
+  ChatInputCommandInteraction, SlashCommandBuilder,
+  EmbedBuilder, TextChannel, PermissionFlagsBits,
+} from 'discord.js';
+import { BotCommand } from '../../types';
+import { getGuildConfig, setGuildConfig } from '../../utils/storage';
+import { resetRaidTracker } from '../../utils/antiRaid';
+import { COLORS } from '../../config';
+import { MAGIC, DARK, DIVIDERS } from '../../utils/emojis';
+
+const command: BotCommand = {
+  data: (new SlashCommandBuilder()
+    .setName('antiraid')
+    .setDescription('🛡️ Anti-raid sistem')
+    .setDefaultMemberPermissions(PermissionFlagsBits.Administrator)
+    .addSubcommand(s => s.setName('on').setDescription('✅ Uključi anti-raid'))
+    .addSubcommand(s => s.setName('off').setDescription('❌ Isključi anti-raid'))
+    .addSubcommand(s =>
+      s.setName('threshold')
+       .setDescription('⚙️ Postavi prag (joinova/30s)')
+       .addIntegerOption(o =>
+         o.setName('broj').setDescription('Broj joinova (default: 8)').setRequired(true).setMinValue(3).setMaxValue(50)
+       )
+    )
+    .addSubcommand(s => s.setName('unlock').setDescription('🔓 Otključaj server posle raida'))
+    .addSubcommand(s => s.setName('status').setDescription('📊 Status anti-raid sistema'))
+  ) as any,
+
+  async execute(interaction: ChatInputCommandInteraction) {
+    const sub   = interaction.options.getSubcommand();
+    const guild = interaction.guild!;
+    const cfg   = getGuildConfig(guild.id);
+
+    if (sub === 'on') {
+      setGuildConfig(guild.id, { antiRaidEnabled: true });
+      const threshold = cfg.antiRaidThreshold ?? 8;
+      const embed = new EmbedBuilder()
+        .setColor(COLORS.SUCCESS)
+        .setTitle(`${MAGIC.LIGHTNING} Anti-Raid UKLJUČEN`)
+        .setThumbnail('https://img.icons8.com/fluency/96/security-shield-green.png')
+        .setDescription(
+          `${DIVIDERS.STARS}\n` +
+          `${MAGIC.LIGHTNING} Anti-raid sistem je aktiviran!\n\n` +
+          `${DARK.STARS} Prag: **${threshold}** joinova / 30 sekundi\n` +
+          `${DARK.CRESCENT} Pri raidu: server se automatski zaključava!`
+        )
+        .setFooter({ text: '🌙 Mrak Anti-Raid' })
+        .setTimestamp();
+      return interaction.reply({ embeds: [embed] });
+    }
+
+    if (sub === 'off') {
+      setGuildConfig(guild.id, { antiRaidEnabled: false });
+      const embed = new EmbedBuilder()
+        .setColor(COLORS.ERROR)
+        .setTitle(`🔕 Anti-Raid ISKLJUČEN`)
+        .setThumbnail('https://img.icons8.com/fluency/96/security-shield.png')
+        .setDescription(`${DARK.CRESCENT} Anti-raid sistem je deaktiviran.`)
+        .setFooter({ text: '🌙 Mrak Anti-Raid' });
+      return interaction.reply({ embeds: [embed] });
+    }
+
+    if (sub === 'threshold') {
+      const broj = interaction.options.getInteger('broj', true);
+      setGuildConfig(guild.id, { antiRaidThreshold: broj });
+      const embed = new EmbedBuilder()
+        .setColor(COLORS.SUCCESS)
+        .setTitle(`⚙️ Prag ažuriran`)
+        .setThumbnail('https://img.icons8.com/fluency/96/settings.png')
+        .setDescription(
+          `${DARK.STARS} Novi prag: **${broj}** joinova za 30 sekundi\n` +
+          `${MAGIC.LIGHTNING} Raid se detektuje ako se više od tog broja korisnika pridruži u 30s.`
+        )
+        .setFooter({ text: '🌙 Mrak Anti-Raid' });
+      return interaction.reply({ embeds: [embed] });
+    }
+
+    if (sub === 'unlock') {
+      await interaction.deferReply();
+      let unlockedCount = 0;
+      for (const [, ch] of guild.channels.cache) {
+        if (!ch.isTextBased()) continue;
+        try {
+          await ch.permissionOverwrites.edit(guild.roles.everyone, {
+            SendMessages: null,
+            AddReactions: null,
+          });
+          unlockedCount++;
+        } catch { /* skip */ }
+      }
+
+      resetRaidTracker(guild.id);
+
+      const embed = new EmbedBuilder()
+        .setColor(COLORS.SUCCESS)
+        .setTitle(`🔓 Server otključan!`)
+        .setThumbnail('https://img.icons8.com/fluency/96/unlock.png')
+        .setDescription(
+          `${DARK.STARS} Server je otključan.\n` +
+          `${MAGIC.LIGHTNING} Otključano **${unlockedCount}** kanala.\n\n` +
+          `${DARK.CRESCENT} Raid tracker je resetovan.`
+        )
+        .setFooter({ text: '🌙 Mrak Anti-Raid' })
+        .setTimestamp();
+
+      return interaction.editReply({ embeds: [embed] });
+    }
+
+    if (sub === 'status') {
+      const embed = new EmbedBuilder()
+        .setColor(COLORS.PRIMARY)
+        .setTitle(`📊 Anti-Raid Status`)
+        .setThumbnail('https://img.icons8.com/fluency/96/security-shield-green.png')
+        .addFields(
+          { name: `${MAGIC.LIGHTNING} Status`,     value: cfg.antiRaidEnabled ? '✅ Aktivan' : '❌ Neaktivan', inline: true },
+          { name: '⚙️ Prag',                        value: `**${cfg.antiRaidThreshold ?? 8}** / 30s`,           inline: true },
+          { name: '🔒 Server zaključan',            value: cfg.antiRaidLocked ? '⚠️ DA' : '✅ NE',              inline: true },
+        )
+        .setFooter({ text: '🌙 Mrak Anti-Raid' })
+        .setTimestamp();
+      return interaction.reply({ embeds: [embed] });
+    }
+  },
+};
+
+export default command;

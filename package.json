@@ -1,0 +1,288 @@
+import {
+  ChatInputCommandInteraction, SlashCommandBuilder,
+  EmbedBuilder,
+} from 'discord.js';
+import { BotCommand, KaladontGame } from '../../types';
+import { KALADONT_WORDS } from '../../data/kaladontWords';
+import { COLORS } from '../../config';
+import { DARK, FLOWERS, GEMS, DIVIDERS, MAGIC } from '../../utils/emojis';
+
+// In-memory game state (po guildId+channelId)
+const games = new Map<string, KaladontGame>();
+const TURN_TIMEOUT_MS = 60_000;
+
+// Normalizacija: ukloni dijakritiku za matching
+function normalize(w: string): string {
+  return w.toLowerCase()
+    .replace(/š/g,'s').replace(/č/g,'c').replace(/ć/g,'c')
+    .replace(/ž/g,'z').replace(/đ/g,'d').replace(/dž/g,'d');
+}
+
+const WORD_SET      = new Set(KALADONT_WORDS.map(w => w.toLowerCase()));
+const WORD_NORM_MAP = new Map<string, string>(
+  KALADONT_WORDS.map(w => [normalize(w), w.toLowerCase()])
+);
+
+function gameKey(guildId: string, channelId: string) {
+  return `${guildId}:${channelId}`;
+}
+
+function getRequiredStart(word: string): string {
+  return word.slice(-2).toLowerCase(); // zadnja 2 slova
+}
+
+function endGame(key: string) {
+  const g = games.get(key);
+  if (g?.timeout) clearTimeout(g.timeout);
+  games.delete(key);
+}
+
+const command: BotCommand = {
+  data: new SlashCommandBuilder()
+    .setName('kaladont')
+    .setDescription('🔤 Kaladont — igra lanca riječi')
+    .addSubcommand(s => s.setName('start').setDescription('▶️ Pokreni kaladont u ovom kanalu'))
+    .addSubcommand(s =>
+      s.setName('rijec')
+       .setDescription('💬 Unesi svoju riječ')
+       .addStringOption(o =>
+         o.setName('word').setDescription('Tvoja riječ').setRequired(true)
+       )
+    )
+    .addSubcommand(s => s.setName('stop').setDescription('⏹️ Zaustavi igru'))
+    .addSubcommand(s => s.setName('pravila').setDescription('📖 Pravila igre')),
+
+  async execute(interaction: ChatInputCommandInteraction) {
+    const sub       = interaction.options.getSubcommand();
+    const guildId   = interaction.guildId!;
+    const channelId = interaction.channelId;
+    const user      = interaction.user;
+    const key       = gameKey(guildId, channelId);
+
+    // ─── PRAVILA ────────────────────────────────────
+    if (sub === 'pravila') {
+      const embed = new EmbedBuilder()
+        .setColor(COLORS.PRIMARY)
+        .setTitle(`${DARK.CRYSTAL_BALL} Pravila Kaladonta`)
+        .setThumbnail('https://img.icons8.com/fluency/96/chat.png')
+        .setDescription(`${DIVIDERS.STARS}`)
+        .addFields(
+          { name: '1️⃣ Kako se igra', value: 'Svaka nova riječ mora počinjati s **zadnja 2 slova** prethodne riječi.\nPrimjer: `bosna` → sljedeća mora početi s **"na"** → `natpis` → `pismo` itd.', inline: false },
+          { name: '2️⃣ Rječnik', value: `Bot provjerava da li riječ postoji u rječniku od **${KALADONT_WORDS.length.toLocaleString()} riječi**.`, inline: false },
+          { name: '3️⃣ Ponavljanje', value: 'Ne možeš koristiti istu riječ dvaput u jednoj igri!', inline: false },
+          { name: '4️⃣ Timeout', value: 'Igraš u svom tempu — igra se nastavlja dok ne pogriješiš.', inline: false },
+          { name: '5️⃣ Dijakritika', value: 'Bot automatski normalizuje dijakritiku (š→s, č→c itd.) za matching.', inline: false },
+          { name: `${DARK.STARS} Start`, value: '`/kaladont start` — pokreni igru\n`/kaladont rijec <word>` — unesi riječ\n`/kaladont stop` — zaustavi igru', inline: false },
+        )
+        .setFooter({ text: `🌙 Mrak Kaladont • ${KALADONT_WORDS.length.toLocaleString()} riječi u rječniku` });
+      return interaction.reply({ embeds: [embed] });
+    }
+
+    // ─── START ──────────────────────────────────────
+    if (sub === 'start') {
+      if (games.has(key)) {
+        const existing = games.get(key)!;
+        const embed = new EmbedBuilder()
+          .setColor(COLORS.WARNING)
+          .setTitle(`${DARK.CRESCENT} Igra već u toku`)
+          .setThumbnail('https://img.icons8.com/fluency/96/chat.png')
+          .setDescription(
+            `${DARK.STARS} Igra je već aktivna!\n\n` +
+            `Trenutna riječ: **${existing.currentWord}**\n` +
+            `Sljedeća mora početi sa: **${getRequiredStart(existing.currentWord).toUpperCase()}**\n\n` +
+            `Koristi \`/kaladont stop\` da zaustaviš igru.`
+          );
+        return interaction.reply({ embeds: [embed], ephemeral: true });
+      }
+
+      // Izaberi prvu random riječ (ne prekratku)
+      const startWords = KALADONT_WORDS.filter(w => w.length >= 4 && w.length <= 8);
+      const firstWord  = startWords[Math.floor(Math.random() * startWords.length)];
+
+      const game: KaladontGame = {
+        guildId, channelId,
+        currentWord:      firstWord,
+        usedWords:        new Set([firstWord.toLowerCase()]),
+        currentPlayerId:  '',
+        currentPlayerTag: '',
+        startedById:      user.id,
+        lastActivity:     Date.now(),
+        round:            1,
+      };
+      games.set(key, game);
+
+      const embed = new EmbedBuilder()
+        .setColor(COLORS.SUCCESS)
+        .setTitle(`${DARK.SPARKLE} Kaladont — Igra počinje!`)
+        .setThumbnail('https://img.icons8.com/fluency/96/chat.png')
+        .setImage('https://img.icons8.com/fluency/128/speech-bubble.png')
+        .setDescription(
+          `${DIVIDERS.STARS}\n` +
+          `${FLOWERS.SAKURA} **${user.username}** je pokrenuo/la kaladont!\n\n` +
+          `${DARK.STARS} Prva zadana riječ:\n` +
+          `## 📝 **${firstWord.toUpperCase()}**\n\n` +
+          `${MAGIC.LIGHTNING} Sljedeća mora početi sa: **"${getRequiredStart(firstWord).toUpperCase()}"**\n\n` +
+          `${DIVIDERS.DARK}`
+        )
+        .addFields(
+          { name: '📚 Rječnik',    value: `${KALADONT_WORDS.length.toLocaleString()} riječi`, inline: true },
+          { name: '🔤 Koristi',    value: '`/kaladont rijec <word>`',                          inline: true },
+        )
+        .setFooter({ text: '🌙 Mrak Kaladont' })
+        .setTimestamp();
+
+      return interaction.reply({ embeds: [embed] });
+    }
+
+    // ─── RIJEC ──────────────────────────────────────
+    if (sub === 'rijec') {
+      const inputWord = interaction.options.getString('word', true).trim().toLowerCase();
+      const game      = games.get(key);
+
+      if (!game) {
+        return interaction.reply({
+          embeds: [new EmbedBuilder()
+            .setColor(COLORS.ERROR)
+            .setTitle(`${DARK.CRESCENT} Nema aktivne igre`)
+            .setDescription(`Pokrenite igru sa \`/kaladont start\`!`)
+            .setThumbnail('https://img.icons8.com/fluency/96/cancel.png')],
+          ephemeral: true,
+        });
+      }
+
+      const required = getRequiredStart(game.currentWord);
+
+      // ── Provjera 1: Počinje li s tražena 2 slova? ──
+      const wordNorm     = normalize(inputWord);
+      const requiredNorm = normalize(required);
+
+      if (!wordNorm.startsWith(requiredNorm)) {
+        const embed = new EmbedBuilder()
+          .setColor(COLORS.ERROR)
+          .setTitle(`${FLOWERS.SAKURA} ❌ Pogrešan početak!`)
+          .setThumbnail('https://img.icons8.com/fluency/96/cancel.png')
+          .setDescription(
+            `${DARK.STARS} ${user}, tvoja riječ **"${inputWord}"** ne počinje s **"${required.toUpperCase()}"**!\n\n` +
+            `${MAGIC.LIGHTNING} Trenutna: **${game.currentWord}** → mora počinjati sa **"${required.toUpperCase()}"**`
+          )
+          .setFooter({ text: '🌙 Mrak Kaladont' });
+        return interaction.reply({ embeds: [embed] });
+      }
+
+      // ── Provjera 2: Postoji li u rječniku? ──
+      const exists = WORD_SET.has(inputWord) || WORD_NORM_MAP.has(wordNorm);
+      if (!exists) {
+        const embed = new EmbedBuilder()
+          .setColor(COLORS.ERROR)
+          .setTitle(`${FLOWERS.SAKURA} ❌ Nije u rječniku!`)
+          .setThumbnail('https://img.icons8.com/fluency/96/dictionary.png')
+          .setDescription(
+            `${DARK.STARS} **"${inputWord}"** nije pronađena u rječniku od **${KALADONT_WORDS.length.toLocaleString()} riječi**!\n\n` +
+            `${MAGIC.LIGHTNING} Pokušaj drugu riječ koja počinje sa **"${required.toUpperCase()}"**.`
+          )
+          .setFooter({ text: '🌙 Mrak Kaladont' });
+        return interaction.reply({ embeds: [embed] });
+      }
+
+      // ── Provjera 3: Već korišćena? ──
+      const canonical = WORD_NORM_MAP.get(wordNorm) ?? inputWord;
+      if (game.usedWords.has(canonical) || game.usedWords.has(inputWord)) {
+        const embed = new EmbedBuilder()
+          .setColor(COLORS.WARNING)
+          .setTitle(`⚠️ Već korišćena!`)
+          .setThumbnail('https://img.icons8.com/fluency/96/repeat.png')
+          .setDescription(
+            `${DARK.STARS} **"${inputWord}"** je već bila korišćena u ovoj igri!\n\n` +
+            `${MAGIC.LIGHTNING} Iskorišćeno: **${game.usedWords.size}** ${game.usedWords.size === 1 ? 'riječ' : 'riječi'}`
+          )
+          .setFooter({ text: '🌙 Mrak Kaladont' });
+        return interaction.reply({ embeds: [embed] });
+      }
+
+      // ── Validan potez! ──
+      game.usedWords.add(canonical);
+      game.currentWord      = canonical;
+      game.currentPlayerId  = user.id;
+      game.currentPlayerTag = user.tag;
+      game.lastActivity     = Date.now();
+      game.round++;
+
+      const nextRequired = getRequiredStart(canonical);
+      const milestone    = game.round % 10 === 0;
+
+      const embed = new EmbedBuilder()
+        .setColor(milestone ? COLORS.SECONDARY : COLORS.SUCCESS)
+        .setTitle(
+          milestone
+            ? `${DARK.STARS} ${game.round}. runda! ${DARK.STARS}`
+            : `${FLOWERS.SAKURA} Točno! Nastavi...`
+        )
+        .setThumbnail('https://img.icons8.com/fluency/96/checked.png')
+        .setDescription(
+          `${DARK.STARS} **${user.username}** je rekao/la:\n` +
+          `## ✅ **${canonical.toUpperCase()}**\n\n` +
+          `${MAGIC.LIGHTNING} Sljedeća mora početi s: **"${nextRequired.toUpperCase()}"**`
+        )
+        .addFields(
+          { name: '🔄 Runda',      value: `**${game.round}**`,              inline: true },
+          { name: '📝 Iskorišćeno', value: `**${game.usedWords.size}**`,     inline: true },
+        )
+        .setFooter({ text: '🌙 Mrak Kaladont • /kaladont rijec <word>' })
+        .setTimestamp();
+
+      return interaction.reply({ embeds: [embed] });
+    }
+
+    // ─── STOP ───────────────────────────────────────
+    if (sub === 'stop') {
+      const game = games.get(key);
+      if (!game) {
+        return interaction.reply({
+          embeds: [new EmbedBuilder()
+            .setColor(COLORS.ERROR)
+            .setTitle(`${DARK.CRESCENT} Nema aktivne igre`)
+            .setDescription('Nema kaladont igre u ovom kanalu!')],
+          ephemeral: true,
+        });
+      }
+
+      // Samo pokretač ili admin može zaustaviti
+      const member = interaction.member as any;
+      const isAdmin = member?.permissions?.has?.('Administrator') ?? false;
+      if (game.startedById !== user.id && !isAdmin) {
+        return interaction.reply({
+          embeds: [new EmbedBuilder()
+            .setColor(COLORS.ERROR)
+            .setTitle(`${DARK.CRESCENT} Nema dozvole`)
+            .setDescription('Samo pokretač igre ili administrator može zaustaviti igru!')],
+          ephemeral: true,
+        });
+      }
+
+      const rounds   = game.round;
+      const wordsCnt = game.usedWords.size;
+      endGame(key);
+
+      const embed = new EmbedBuilder()
+        .setColor(COLORS.PRIMARY)
+        .setTitle(`${DARK.MOON_FULL} Kaladont završen!`)
+        .setThumbnail('https://img.icons8.com/fluency/96/trophy.png')
+        .setDescription(
+          `${DIVIDERS.MOONS}\n\n` +
+          `${DARK.STARS} Igra je zaustavljena od strane ${user}.\n\n` +
+          `${DIVIDERS.DARK}`
+        )
+        .addFields(
+          { name: '🔄 Ukupno rundi',   value: `**${rounds}**`,   inline: true },
+          { name: '📝 Iskorišćeno',    value: `**${wordsCnt}**`, inline: true },
+          { name: '🏁 Zadnja riječ',   value: `**${game.currentWord}**`, inline: true },
+        )
+        .setFooter({ text: '🌙 Mrak Kaladont' })
+        .setTimestamp();
+
+      return interaction.reply({ embeds: [embed] });
+    }
+  },
+};
+
+export default command;
